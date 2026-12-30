@@ -326,7 +326,7 @@ function draw(){
  else h=[["Protein shake","1 scoop, about 120 kcal, 23 g protein"],["Skyr & berries","About 150–200 kcal"],["Apple & almonds","About 200 kcal"],["Cottage cheese toast","About 250–300 kcal"],["Apple cinnamon oat bites","2–3 pieces, about 200–250 kcal"],["Dark chocolate oat balls","2–3 pieces, about 200–250 kcal"]].filter(([n])=>!st.gone[n]).map(([n,s])=>`<div class="sn"><details ${op.has(n)?"open":""} ontoggle="this.open?op.add('${n}'):op.delete('${n}')"><summary>${n}<small>${s}</small></summary><div class="dt"><div><p><b>Ingredients:</b> ${R[n].split("|")[0]}</p><p>${R[n].split("|")[1]}</p></div>${art(n)}</div></details>${del(n,n)}</div>`).join("")+snackTab()+`<p>Choose 1–2 a day, depending on hunger and gym days.</p>`;
  $("out").innerHTML=h+(st.tab==="Snacks"||st.tab==="Plan"?"":`<p style="display:flex;margin-top:1.5rem"><button id="reset">Start new week</button></p>`);
 }
-const save=()=>{for(const x in st.done){const m=x.match(/^s(\d)-\+(.*)$/s);if(m&&!extras(+m[1]).some(f=>f.toLowerCase()===m[2]))delete st.done[x]}for(const x in st.skip){const m=x.match(/^s(\d)-\+(.*)$/s);if(m&&!extras(+m[1]).some(f=>f.toLowerCase()===m[2]))delete st.skip[x]}try{localStorage.setItem("mp",JSON.stringify(st))}catch(e){}};
+const save=()=>{for(const x in st.done){const m=x.match(/^s(\d)-\+(.*)$/s);if(m&&!extras(+m[1]).some(f=>f.toLowerCase()===m[2]))delete st.done[x]}for(const x in st.skip){const m=x.match(/^s(\d)-\+(.*)$/s);if(m&&!extras(+m[1]).some(f=>f.toLowerCase()===m[2]))delete st.skip[x]}try{localStorage.setItem("mp",JSON.stringify(st))}catch(e){};window.cloudSave?.()};
 document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
  if(b.dataset.skip){const k=b.dataset.skip;if(st.skip[k])delete st.skip[k];else st.skip[k]=true;save();draw();return}
  if(b.dataset.ing){ing=ing===b.dataset.ing?null:b.dataset.ing;draw();if(ing)$("picked").scrollIntoView?.({behavior:"smooth",block:"nearest"});return}
@@ -362,4 +362,75 @@ document.addEventListener("submit",e=>{e.preventDefault();
  if(ed.u&&!foods.length){draw();$("ed").focus();return}
  const k=`m${st.w}-${st.d}${ed.s}`;st.own[k]={n:ed.n,t:ed.t,r:ed.r,f:foods};delete st.done[k];ed=null;save();draw()});
 draw();
+</script><div id="sync" style="max-width:46rem;margin:2rem auto 1rem;padding:0 1rem;text-align:center;font-size:.85rem;color:var(--mute)"></div>
+<script type="module">
+/* Firebase web app configuration (safe to be public; the Firestore rules protect the data). */
+const CONFIG = {
+  apiKey: "AIzaSyCFISAkYOuR_HeIeLjWtwi0jdqU8WOx4W0",
+  authDomain: "mealplanner-86acd.firebaseapp.com",
+  projectId: "mealplanner-86acd",
+  appId: "1:984021581882:web:ea1fafaf6f96ab59d07503"
+};
+
+const box = document.getElementById("sync");
+const ls = {get:k=>{try{return localStorage.getItem(k)}catch(e){return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+const shared = () => JSON.stringify(Object.fromEntries(["done","swap","own","snacks","gone","skip","dropped"].map(k=>[k,st[k]])));
+
+async function start(){
+  const base = "https://www.gstatic.com/firebasejs/13.5.1/firebase-";
+  const [A, U, F] = await Promise.all(["app","auth","firestore"].map(n=>import(base+n+".js")));
+  const app = A.initializeApp(CONFIG), auth = U.getAuth(app), db = F.getFirestore(app);
+  let ref = null, stop = null, ready = false, sent = 0, last = shared();
+  const status = t => { const e = document.getElementById("syncmsg"); if(e) e.textContent = t; };
+
+  async function push(){
+    const at = sent = Date.now(), data = shared();
+    status("Saving…");
+    try{
+      await F.setDoc(ref, {data, at});
+      ls.set("mp-seen", at);
+      if(at === sent){ ls.set("mp-dirty", ""); status("Synced"); }
+    }catch(e){ status("Not synced: " + e.code); }
+  }
+
+  window.cloudSave = () => {
+    const now = shared();
+    if(now === last) return;          // only the tab or day changed
+    last = now; ls.set("mp-dirty", "1");
+    if(ready) push();
+  };
+
+  U.onAuthStateChanged(auth, user => {
+    stop?.(); ready = false;
+    if(!user){
+      box.innerHTML = '<form><p>Sign in to sync between devices</p><input name="e" type="email" placeholder="Email" autocomplete="username" required> <input name="p" type="password" placeholder="Password" autocomplete="current-password" required> <button style="padding:.3rem .9rem">Sign in</button><p id="syncmsg"></p></form>';
+      box.querySelectorAll("input").forEach(i=>i.style.cssText="width:auto;height:auto;font:inherit;padding:.35rem");
+      box.firstChild.onsubmit = async e => {
+        e.preventDefault(); e.stopPropagation();
+        const f = e.target.elements;
+        try{ await U.signInWithEmailAndPassword(auth, f.e.value, f.p.value); }
+        catch(err){ status("Sign in failed: " + err.code); }
+      };
+      return;
+    }
+    box.innerHTML = '<span id="syncmsg">Connecting…</span> <button style="padding:.2rem .8rem">Sign out</button>';
+    box.querySelector("button").onclick = () => U.signOut(auth);
+    ref = F.doc(db, "users", user.uid);
+    stop = F.onSnapshot(ref, {includeMetadataChanges:true}, snap => {
+      if(snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+      ready = true;
+      const d = snap.data();
+      if(!d){ push(); return; }       // first device: upload what is here
+      if(d.at !== sent && String(d.at) !== ls.get("mp-seen")){
+        // changed on another device: take the cloud copy
+        Object.assign(st, JSON.parse(d.data));
+        last = shared(); ls.set("mp", JSON.stringify(st));
+        ls.set("mp-seen", d.at); ls.set("mp-dirty", "");
+        draw();
+      } else if(ls.get("mp-dirty") && d.at !== sent){ push(); return; }
+      status("Synced");
+    }, e => status("Not synced: " + e.code));
+  });
+}
+if(CONFIG.apiKey) start().catch(()=>{ box.textContent = "Offline: changes are saved on this device only."; });
 </script></body></html>
